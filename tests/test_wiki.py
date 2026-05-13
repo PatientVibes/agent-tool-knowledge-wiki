@@ -83,3 +83,35 @@ def test_get_typed_rules_with_pydantic_model(tmp_path: Path):
 def test_get_typed_rules_no_model_returns_none(tmp_path: Path):
     w = KnowledgeWiki(tmp_path)
     assert w.get_typed_rules("anything") is None
+
+
+def test_parse_frontmatter_missing_closing_fence_is_safe(tmp_path: Path):
+    """A page with an opening ``---`` but no closing ``---`` should not
+    produce double-fenced pages on subsequent serialization."""
+    w = KnowledgeWiki(tmp_path)
+    # Manually create a malformed page (simulating a partial-write crash).
+    entities_dir = tmp_path / "entities"
+    entities_dir.mkdir(parents=True, exist_ok=True)
+    page_path = entities_dir / "acme.md"
+    page_path.write_text("---\nincomplete: yaml\n\n# Some body content\n")
+
+    # Promoting a correction should clean up the malformed page.
+    w.promote_human_correction(
+        entity_key="acme",
+        sub_kind=None,
+        frontmatter_patch={"patterns": {"x": "y"}},
+    )
+
+    page_text = w.lookup("acme")
+    # The cleaned-up page must have exactly ONE pair of ``---`` fences
+    # (the freshly written frontmatter), not two pairs from a doubled
+    # opening fence.
+    fence_lines = [line for line in page_text.splitlines() if line.strip() == "---"]
+    assert len(fence_lines) == 2, (
+        f"Expected exactly one frontmatter fence pair after cleanup; "
+        f"got {len(fence_lines)} fence lines. Page text:\n{page_text}"
+    )
+
+    # And the frontmatter patch should have landed.
+    rules = w.get_rules("acme")
+    assert rules["patterns"]["x"] == "y"

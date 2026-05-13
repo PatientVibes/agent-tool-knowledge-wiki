@@ -62,8 +62,13 @@ def _parse_frontmatter(content: str) -> tuple[dict, str]:
     """Split a page into (frontmatter_dict, body_str).
 
     If the file does not begin with a ``---`` fence, returns ``({}, content)``.
-    If the YAML is malformed, logs a warning and returns ``({}, content)`` —
+    If the YAML is malformed, logs a warning and returns ``({}, body)`` —
     callers should treat missing frontmatter as "no rules" rather than crashing.
+
+    If the opening ``---`` fence is present but the closing fence is missing
+    (e.g., from a partial-write crash), the returned body **excludes** the
+    orphan opening fence. This prevents ``_serialize_page`` from producing a
+    page with two consecutive ``---`` fences on the next write.
     """
     if not content.startswith("---"):
         return {}, content
@@ -78,7 +83,10 @@ def _parse_frontmatter(content: str) -> tuple[dict, str]:
             break
 
     if end_idx is None:
-        return {}, content
+        # No closing fence (e.g., partial-write crash). Strip the orphan
+        # opening fence from the returned body so a subsequent serialize
+        # doesn't produce a doubled ``---`` pair.
+        return {}, "".join(lines[1:])
 
     yaml_text = "".join(lines[1:end_idx])
     body = "".join(lines[end_idx + 1:])
@@ -363,9 +371,12 @@ class KnowledgeWiki:
         caller's responsibility — pass a ``rules_model`` to ``__init__`` and
         check ``get_typed_rules()`` after writing if you need strict typing.
 
-        Synchronous on purpose: human corrections are a control-plane
-        operation, not an in-loop write, so they don't need to share the
-        async lock with the agent's observation stream.
+        **Concurrent-write safety:** This method is synchronous and does NOT
+        acquire the wiki's async lock. Callers MUST NOT invoke this while a
+        concurrent agent loop is running ``write_observation`` against the
+        same wiki — doing so can interleave with an in-flight observation
+        write and overwrite it. Human corrections are a control-plane
+        operation expected to happen between agent runs, not during.
         """
         slug = _slugify(entity_key)
         frontmatter, body, page_path = self._load_page(slug, entity_key, sub_kind)
